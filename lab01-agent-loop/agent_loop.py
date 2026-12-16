@@ -38,6 +38,7 @@ CONFIGS = {
                    api_key="ollama",            # Ollama ignores it, the SDK requires one
                    model="qwen3:8b"),           # any tool-capable local model
 }
+print(f"Using {BACKEND} backend with model {CONFIGS[BACKEND]['model']}")
 cfg = CONFIGS[BACKEND]
 client = OpenAI(base_url=cfg["base_url"], api_key=cfg["api_key"])
 MODEL = cfg["model"]
@@ -52,7 +53,11 @@ def calculator(expression: str) -> str:
     TODO: eval() on model output is a security hole (Lesson 17 foreshadowing).
           Restrict it: e.g. parse with the `ast` module and allow only numbers and + - * / ** ( ).
     """
-    raise NotImplementedError
+    try: 
+        result = eval(expression)
+        return str(result)
+    except Exception as e:
+        return f"Error evaluating expression: {e}"
 
 
 def read_file(path: str) -> str:
@@ -60,7 +65,11 @@ def read_file(path: str) -> str:
     TODO: read the file; return a clear error string (not an exception) if it is missing.
           Why return the error to the model instead of crashing? (workbook question)
     """
-    raise NotImplementedError
+    try: 
+        with open(path, 'r') as file:
+            return file.read()
+    except FileNotFoundError:
+        return f"Error: File '{path}' not found."
 
 
 TOOLS = [
@@ -76,7 +85,18 @@ TOOLS = [
             },
         },
     },
-    # TODO: write the schema for read_file. The description is a prompt: make it precise.
+    {
+        "type": "function", 
+        "function":{
+            "name": "read_file",
+            "description": "Return a text file's contents.",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string", "description": "The path to the file to read"}},
+                "required": ["path"],
+            },
+        }
+    }
 ]
 
 TOOL_FUNCS = {"calculator": calculator, "read_file": read_file}
@@ -95,18 +115,40 @@ def run_agent(task: str, verbose: bool = True) -> dict:
     t0 = time.time()
 
     for step in range(MAX_STEPS):
+        record["steps"] = step + 1
         # TODO (a): resp = client.chat.completions.create(model=MODEL, messages=messages, tools=TOOLS)
         #           msg = resp.choices[0].message
+        resp = client.chat.completions.create(model=MODEL, messages=messages, tools=TOOLS)
+        msg = resp.choices[0].message
         # TODO (b): add resp.usage.prompt_tokens / completion_tokens to the record
+        if resp.usage is not None:
+            record["input_tokens"] += resp.usage.prompt_tokens # record the number of tokens used in the prompt
+            record["output_tokens"] += resp.usage.completion_tokens # record the number of tokens used in the completion
         # TODO (c): append the assistant turn to messages (msg.model_dump(exclude_none=True) works)
+        messages.append(msg.model_dump(exclude_none=True)) # append the assistant's message to the conversation history
         # TODO (d): if not msg.tool_calls: store msg.content as the answer and break
+        if not msg.tool_calls:
+            record["answer"] = msg.content
+            break
+
         # TODO (e): for each call in msg.tool_calls:
         #               args = json.loads(call.function.arguments)
         #               result = TOOL_FUNCS[call.function.name](**args)
         #               append {"role": "tool", "tool_call_id": call.id, "content": result}  <- the observation
+        if verbose:
+            print(f"Step {step + 1}:")
+            print(f"Thought: {msg.content}")
+        for call in msg.tool_calls:
+            args = json.loads(call.function.arguments)
+            result = TOOL_FUNCS[call.function.name](**args)
+            messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+            if verbose:
+                print(f"Tool called: {call.function.name} with arguments {args}")
+                print(f"Result: {result}")
         # TODO (f): if verbose, print one readable trace line per step (thought / tool / result)
-        record["steps"] = step + 1
-        raise NotImplementedError
+        if verbose:
+            print("-" * 40)
+
 
     record["seconds"] = round(time.time() - t0, 2)
     return record
@@ -122,7 +164,41 @@ def evaluate(task: str, expected: str, n_runs: int = 10):
     Then estimate per-step success p from success rate S and mean steps n:  p ~= S ** (1/n).
     Does the p^n model fit? Where does its independence assumption break?
     """
-    raise NotImplementedError
+    success_count = 0
+    total_steps = 0
+    total_input_tokens = 0
+    total_output_tokens = 0
+    total_seconds = 0.0
+
+    for _ in range(n_runs):
+        record = run_agent(task, verbose=False)
+        total_steps += record["steps"]
+        total_input_tokens += record["input_tokens"]
+        total_output_tokens += record["output_tokens"]
+        total_seconds += record["seconds"]
+
+        if expected in (record["answer"] or ""):
+            success_count += 1
+
+    mean_steps = total_steps / n_runs
+    mean_input_tokens = total_input_tokens / n_runs
+    mean_output_tokens = total_output_tokens / n_runs
+    mean_seconds = total_seconds / n_runs
+
+    print(f"Success rate: {success_count}/{n_runs}")
+    print(f"Mean steps: {mean_steps:.2f}")
+    print(f"Mean input tokens: {mean_input_tokens:.2f}")
+    print(f"Mean output tokens: {mean_output_tokens:.2f}")
+    print(f"Mean seconds: {mean_seconds:.2f}")
+
+    return {
+        "success_rate": success_count / n_runs,
+        "mean_steps": mean_steps,
+        "mean_input_tokens": mean_input_tokens,
+        "mean_output_tokens": mean_output_tokens,
+        "mean_seconds": mean_seconds,
+    }
+
 
 
 if __name__ == "__main__":

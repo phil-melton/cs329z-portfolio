@@ -26,6 +26,7 @@ Setup (one backend is enough; both speak the OpenAI chat-completions format):
 import json
 import os
 import time
+from pathlib import Path
 from openai import OpenAI
 
 BACKEND = "gemini"   # "gemini" or "ollama"  <- the one-line switch
@@ -61,15 +62,17 @@ def calculator(expression: str) -> str:
 
 
 def read_file(path: str) -> str:
-    """Return a text file's contents.
-    TODO: read the file; return a clear error string (not an exception) if it is missing.
-          Why return the error to the model instead of crashing? (workbook question)
-    """
-    try: 
-        with open(path, 'r') as file:
-            return file.read()
+    """Return a text file's contents from within the current working directory."""
+    root = Path.cwd()
+    try:
+        target = (root / Path(path).expanduser()).resolve()
+        if not target.is_relative_to(root):
+            return "Error: Cannot read files outside the project working directory."
+        return target.read_text()
     except FileNotFoundError:
         return f"Error: File '{path}' not found."
+    except (OSError, RuntimeError, ValueError):
+        return f"Error: Cannot read file '{path}'."
 
 
 TOOLS = [
@@ -89,7 +92,7 @@ TOOLS = [
         "type": "function", 
         "function":{
             "name": "read_file",
-            "description": "Return a text file's contents.",
+            "description": "Read a text file within the project working directory.",
             "parameters": {
                 "type": "object",
                 "properties": {"path": {"type": "string", "description": "The path to the file to read"}},
